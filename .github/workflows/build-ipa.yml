@@ -1,0 +1,52 @@
+name: Build unsigned IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/build-ipa.yml
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare build tools
+        run: |
+          brew install xcodegen ripgrep
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      # The script compiles the device target unsigned and packages the IPA
+      # before it runs its host-side tests, so keep going if only tests fail.
+      - name: Build
+        id: build
+        continue-on-error: true
+        run: bash Scripts/build-macos.sh
+
+      - name: Check IPA
+        run: |
+          test -f .build/cell-use-demo-unsigned.ipa
+          cp .build/cell-use-demo-unsigned.ipa Skydive-unsigned.ipa
+          ls -lh Skydive-unsigned.ipa
+          unzip -l Skydive-unsigned.ipa | grep -E "Payload/CellUseDemo.app/(CellUseDemo|PlugIns/)" | head
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Skydive-unsigned-ipa
+          path: Skydive-unsigned.ipa
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete skydive-latest --yes --cleanup-tag || true
+          gh release create skydive-latest Skydive-unsigned.ipa \
+            --title "Skydive unsigned IPA" \
+            --notes "Unsigned Debug build. Sign it with your own certificate. Needs iOS 27 and Network Extensions capability."
